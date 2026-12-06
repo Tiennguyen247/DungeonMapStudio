@@ -59,6 +59,9 @@ public final class DungeonFrame extends JFrame {
     private final JCheckBox pathCheck;
     private final JCheckBox fovCheck;
     private final JLabel statusLabel;
+    private boolean placingSpawnNextClick = false;
+    private boolean placingExitNextClick = false;
+    private int lastPathSteps = -1;
 
     public DungeonFrame() {
         super("Dungeon Map Studio — Procedural 2D Dungeon & Tile Editor");
@@ -107,6 +110,8 @@ public final class DungeonFrame extends JFrame {
         JButton exportJsonBtn = new JButton("Save JSON");
         JButton loadJsonBtn = new JButton("Load JSON");
         JButton exportPngBtn = new JButton("Export PNG");
+        JButton setSpawnBtn = new JButton("Set Spawn");
+        JButton setExitBtn = new JButton("Set Exit");
 
         generateBtn.addActionListener(e -> generateMap(false));
         randomSeedBtn.addActionListener(e -> generateMap(true));
@@ -127,6 +132,17 @@ public final class DungeonFrame extends JFrame {
         fovCheck.addActionListener(e -> {
             canvas.setShowFov(fovCheck.isSelected());
             recomputeOverlays(null);
+        });
+        setSpawnBtn.addActionListener(e -> {
+            placingSpawnNextClick = true;
+            placingExitNextClick = false;
+            statusLabel.setText("Click any walkable tile on the canvas to place SPAWN.");
+        });
+
+        setExitBtn.addActionListener(e -> {
+            placingExitNextClick = true;
+            placingSpawnNextClick = false;
+            statusLabel.setText("Click any walkable tile on the canvas to place EXIT.");
         });
 
         toolbar.add(new JLabel("Generator:"));
@@ -155,6 +171,8 @@ public final class DungeonFrame extends JFrame {
         toolbar.add(loadJsonBtn);
         toolbar.add(exportJsonBtn);
         toolbar.add(exportPngBtn);
+        toolbar.add(setSpawnBtn);
+        toolbar.add(setExitBtn);
 
         return toolbar;
     }
@@ -172,6 +190,21 @@ public final class DungeonFrame extends JFrame {
             if (strokeSnapshot == null) {
                 strokeSnapshot = current.copy();
             }
+
+            if (placingSpawnNextClick || placingExitNextClick) {
+                TileType targetRole = placingSpawnNextClick ? TileType.SPAWN : TileType.EXIT;
+                placingSpawnNextClick = false;
+                placingExitNextClick = false;
+
+                if (!current.getTile(center).isWalkable()) {
+                    current.setTile(center, TileType.FLOOR);
+                }
+                current.setTile(center, targetRole);
+                recomputeOverlays(center);
+                updateStatusText(center);
+                return;
+            }
+
             TileType selectedTile = (TileType) brushTileBox.getSelectedItem();
             if (selectedTile == null) {
                 return;
@@ -187,6 +220,7 @@ public final class DungeonFrame extends JFrame {
                 }
             }
             recomputeOverlays(center);
+            updateStatusText(center);
         });
 
         canvas.setOnStrokeFinished(() -> {
@@ -202,15 +236,7 @@ public final class DungeonFrame extends JFrame {
 
         canvas.setOnHoverChanged((Coord hovered) -> {
             recomputeOverlays(hovered);
-            if (hovered == null) {
-                statusLabel.setText("Seed: " + canvas.getMap().seed() + " | Map: " + canvas.getMap().width() + "x"
-                        + canvas.getMap().height());
-            } else {
-                TileType t = canvas.getMap().getTile(hovered);
-                statusLabel.setText(
-                        "Tile (" + hovered.x() + ", " + hovered.y() + ") = " + t.name() +
-                                " [" + t.symbol() + "] | Seed: " + canvas.getMap().seed());
-            }
+            updateStatusText(hovered);
         });
     }
 
@@ -237,6 +263,7 @@ public final class DungeonFrame extends JFrame {
             canvas.setMap(generated);
             canvas.centerOnMap();
             recomputeOverlays(null);
+            updateStatusText(null);
             statusLabel.setText("Generated " + gen.name() + " (" + w + "x" + h + ") with seed " + seed);
         } catch (NumberFormatException ex) {
             showError(
@@ -277,6 +304,15 @@ public final class DungeonFrame extends JFrame {
 
     private void recomputeOverlays(Coord hoverOrFocus) {
         DungeonMap current = canvas.getMap();
+        if (current.spawn() != null && current.exit() != null) {
+            List<Coord> path = pathfinder.findPath(current, current.spawn(), current.exit());
+            lastPathSteps = path.isEmpty() ? -1 : Math.max(0, path.size() - 1);
+            canvas.setActivePath(pathCheck.isSelected() ? path : List.of());
+        } else {
+            lastPathSteps = -1;
+            canvas.setActivePath(List.of());
+        }
+
         if (pathCheck.isSelected() && current.spawn() != null && current.exit() != null) {
             List<Coord> path = pathfinder.findPath(current, current.spawn(), current.exit());
             canvas.setActivePath(path);
@@ -297,6 +333,7 @@ public final class DungeonFrame extends JFrame {
         } else {
             canvas.setVisibleTiles(Set.of());
         }
+        updateStatusText(hoverOrFocus);
     }
 
     private void saveJsonDialog() {
@@ -381,5 +418,39 @@ public final class DungeonFrame extends JFrame {
             DungeonFrame frame = new DungeonFrame();
             frame.setVisible(true);
         });
+    }
+
+    private int countWalkableTiles(DungeonMap map) {
+        int count = 0;
+        for (int y = 0; y < map.height(); y++) {
+            for (int x = 0; x < map.width(); x++) {
+                if (map.getTile(x, y).isWalkable()) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private void updateStatusText(Coord hovered) {
+        DungeonMap current = canvas.getMap();
+        int walkable = countWalkableTiles(current);
+        String pathInfo = (current.spawn() == null || current.exit() == null)
+                ? "Path: N/A"
+                : (lastPathSteps >= 0 ? "Path steps: " + lastPathSteps : "Path: BLOCKED");
+
+        String base = "Map: " + current.width() + "x" + current.height()
+                + " | Walkable: " + walkable
+                + " | " + pathInfo
+                + " | Seed: " + current.seed();
+
+        if (hovered != null && current.inBounds(hovered)) {
+            TileType t = current.getTile(hovered);
+            statusLabel.setText(
+                    "Tile (" + hovered.x() + ", " + hovered.y() + ") = " + t.name()
+                            + " [" + t.symbol() + "] | " + base);
+        } else {
+            statusLabel.setText(base);
+        }
     }
 }
